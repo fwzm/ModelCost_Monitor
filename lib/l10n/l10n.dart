@@ -72,6 +72,7 @@ class L10nLocalizations {
   String get navLogs => L10n.of('nav_logs');
   String get navCharts => L10n.of('nav_charts');
   String get navSettings => L10n.of('nav_settings');
+  String get navMore => L10n.of('nav_more');
 
   String get proxyStatusStopped => L10n.of('proxy_status_stopped');
   String get proxyStatusStarting => L10n.of('proxy_status_starting');
@@ -117,6 +118,10 @@ class L10nLocalizations {
   String get reasoningOutputPrice => L10n.of('reasoning_output_price');
   String get priceAdded => L10n.of('price_added');
   String get priceDeleted => L10n.of('price_deleted');
+  String get inputShort => L10n.of('input_short');
+  String get outputShort => L10n.of('output_short');
+  String get cachedShort => L10n.of('cached_short');
+  String get reasoningShort => L10n.of('reasoning_short');
 
   String get proxySettings => L10n.of('proxy_settings');
   String get proxyHost => L10n.of('proxy_host');
@@ -195,7 +200,8 @@ class L10nLocalizations {
   String get notificationProxyStopped => L10n.of('notification_proxy_stopped');
   String get notificationStopProxy => L10n.of('notification_stop_proxy');
   String get notificationLowBalance => L10n.of('notification_low_balance');
-  String get notificationBudgetExceeded => L10n.of('notification_budget_exceeded');
+  String get notificationBudgetExceeded =>
+      L10n.of('notification_budget_exceeded');
 
   String get widgetTitle => L10n.of('widget_title');
   String get widgetToday => L10n.of('widget_today');
@@ -229,6 +235,11 @@ class L10nLocalizations {
 
   String get errorStartingProxy => L10n.of('error_starting_proxy');
   String get errorProxyCrashed => L10n.of('error_proxy_crashed');
+  String get crashDialogReason => L10n.of('crash_dialog_reason');
+  String get crashDialogSolution => L10n.of('crash_dialog_solution');
+  String get crashSolutionPortInUse => L10n.of('crash_solution_port_in_use');
+  String get crashSolutionPermission => L10n.of('crash_solution_permission');
+  String get crashSolutionTimeout => L10n.of('crash_solution_timeout');
   String get portInUse => L10n.of('port_in_use');
   String get autoSwitchPort => L10n.of('auto_switch_port');
   String get sleepWakeRecovered => L10n.of('sleep_wake_recovered');
@@ -263,50 +274,20 @@ class L10nLocalizations {
   String get helpStep2ConfigPrice => L10n.of('help_step2_config_price');
   String get helpStep3StartProxy => L10n.of('help_step3_start_proxy');
   String get helpStep4UseProxy => L10n.of('help_step4_use_proxy');
-  String get helpOverviewTitle => L10n.of('help_overview_title');
-  String get helpOverviewDesc => L10n.of('help_overview_desc');
-  String get helpOverviewFeature1 => L10n.of('help_overview_feature1');
-  String get helpOverviewFeature2 => L10n.of('help_overview_feature2');
-  String get helpOverviewFeature3 => L10n.of('help_overview_feature3');
-  String get helpOverviewFeature4 => L10n.of('help_overview_feature4');
-  String get helpOverviewFeature5 => L10n.of('help_overview_feature5');
-  String get helpOverviewFeature6 => L10n.of('help_overview_feature6');
   String get helpDashboardTitle => L10n.of('help_dashboard_title');
   String get helpDashboardDesc => L10n.of('help_dashboard_desc');
-  String get helpDashboardProxyCard => L10n.of('help_dashboard_proxy_card');
-  String get helpDashboardStats => L10n.of('help_dashboard_stats');
-  String get helpDashboardActivity => L10n.of('help_dashboard_activity');
   String get helpAccountsTitle => L10n.of('help_accounts_title');
   String get helpAccountsDesc => L10n.of('help_accounts_desc');
-  String get helpAccountsAdd => L10n.of('help_accounts_add');
-  String get helpAccountsManage => L10n.of('help_accounts_manage');
   String get helpPricingTitle => L10n.of('help_pricing_title');
   String get helpPricingDesc => L10n.of('help_pricing_desc');
-  String get helpPricingWhy => L10n.of('help_pricing_why');
-  String get helpPricingAdd => L10n.of('help_pricing_add');
-  String get helpPricingView => L10n.of('help_pricing_view');
   String get helpLogsTitle => L10n.of('help_logs_title');
   String get helpLogsDesc => L10n.of('help_logs_desc');
-  String get helpLogsFilter => L10n.of('help_logs_filter');
-  String get helpLogsRecord => L10n.of('help_logs_record');
-  String get helpLogsExport => L10n.of('help_logs_export');
   String get helpChartsTitle => L10n.of('help_charts_title');
   String get helpChartsDesc => L10n.of('help_charts_desc');
-  String get helpChartsTypes => L10n.of('help_charts_types');
   String get helpProxyTitle => L10n.of('help_proxy_title');
   String get helpProxyDesc => L10n.of('help_proxy_desc');
-  String get helpProxyHow => L10n.of('help_proxy_how');
-  String get helpProxySetup => L10n.of('help_proxy_setup');
-  String get helpProxyHttps => L10n.of('help_proxy_https');
-  String get helpProxyLan => L10n.of('help_proxy_lan');
-  String get helpProxyCors => L10n.of('help_proxy_cors');
   String get helpSettingsTitle => L10n.of('help_settings_title');
   String get helpSettingsDesc => L10n.of('help_settings_desc');
-  String get helpSettingsProxy => L10n.of('help_settings_proxy');
-  String get helpSettingsBudget => L10n.of('help_settings_budget');
-  String get helpSettingsSystem => L10n.of('help_settings_system');
-  String get helpSettingsLang => L10n.of('help_settings_lang');
-  String get helpSettingsSecurity => L10n.of('help_settings_security');
   String get helpFaqTitle => L10n.of('help_faq_title');
   String get helpFaq1Q => L10n.of('help_faq1_q');
   String get helpFaq1A => L10n.of('help_faq1_a');
@@ -316,19 +297,11 @@ class L10nLocalizations {
   String get helpFaq3A => L10n.of('help_faq3_a');
   String get helpFaq4Q => L10n.of('help_faq4_q');
   String get helpFaq4A => L10n.of('help_faq4_a');
-  String get helpFaq5Q => L10n.of('help_faq5_q');
-  String get helpFaq5A => L10n.of('help_faq5_a');
-  String get helpFaq6Q => L10n.of('help_faq6_q');
-  String get helpFaq6A => L10n.of('help_faq6_a');
-  String get helpFaq7Q => L10n.of('help_faq7_q');
-  String get helpFaq7A => L10n.of('help_faq7_a');
   String get helpTipsTitle => L10n.of('help_tips_title');
   String get helpTip1 => L10n.of('help_tip1');
   String get helpTip2 => L10n.of('help_tip2');
   String get helpTip3 => L10n.of('help_tip3');
   String get helpTip4 => L10n.of('help_tip4');
-  String get helpTip5 => L10n.of('help_tip5');
-  String get helpTip6 => L10n.of('help_tip6');
   String get helpContactTitle => L10n.of('help_contact_title');
   String get helpContactDesc => L10n.of('help_contact_desc');
 
@@ -336,12 +309,50 @@ class L10nLocalizations {
     switch (providerType) {
       case 'deepseek':
         return providerDeepseek;
+      case 'openai':
+        return L10n.of('provider_openai');
+      case 'anthropic':
+        return L10n.of('provider_anthropic');
       case 'mimo':
         return providerMimo;
       case 'gemini':
         return providerGemini;
       case 'openrouter':
         return providerOpenrouter;
+      case 'azureOpenAI':
+        return L10n.of('provider_azure_openai');
+      case 'groq':
+        return L10n.of('provider_groq');
+      case 'mistral':
+        return L10n.of('provider_mistral');
+      case 'togetherAI':
+        return L10n.of('provider_together_ai');
+      case 'fireworksAI':
+        return L10n.of('provider_fireworks_ai');
+      case 'perplexity':
+        return L10n.of('provider_perplexity');
+      case 'xai':
+        return L10n.of('provider_xai');
+      case 'cohere':
+        return L10n.of('provider_cohere');
+      case 'cerebras':
+        return L10n.of('provider_cerebras');
+      case 'moonshot':
+        return L10n.of('provider_moonshot');
+      case 'qwen':
+        return L10n.of('provider_qwen');
+      case 'zhipu':
+        return L10n.of('provider_zhipu');
+      case 'siliconFlow':
+        return L10n.of('provider_silicon_flow');
+      case 'volcengineArk':
+        return L10n.of('provider_volcengine_ark');
+      case 'tencentHunyuan':
+        return L10n.of('provider_tencent_hunyuan');
+      case 'minimax':
+        return L10n.of('provider_minimax');
+      case 'novita':
+        return L10n.of('provider_novita');
       case 'customOpenAI':
         return providerCustomOpenai;
       default:

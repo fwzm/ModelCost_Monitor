@@ -8,15 +8,21 @@ class PendingUsageLog {
   int retryCount;
   DateTime nextRetryAt;
   final DateTime createdAt;
+  final int maxRetries;
+  final int retryBaseIntervalMs;
 
-  PendingUsageLog(this.companion)
-      : retryCount = 0,
-        nextRetryAt = DateTime.now(),
-        createdAt = DateTime.now();
+  PendingUsageLog(
+    this.companion, {
+    required this.maxRetries,
+    required this.retryBaseIntervalMs,
+  }) : retryCount = 0,
+       nextRetryAt = DateTime.now(),
+       createdAt = DateTime.now();
 
-  bool get canRetry => retryCount < 5;
+  bool get canRetry => retryCount < maxRetries;
 
-  Duration get retryDelay => Duration(milliseconds: 100 * (1 << retryCount));
+  Duration get retryDelay =>
+      Duration(milliseconds: retryBaseIntervalMs * (1 << retryCount));
 }
 
 class UsageCollector {
@@ -25,14 +31,20 @@ class UsageCollector {
   Timer? _flushTimer;
   bool _isFlushing = false;
   final int _flushIntervalMs;
+  final int _maxRetries;
+  final int _retryBaseIntervalMs;
   int _totalWrites = 0;
   int _failedWrites = 0;
 
   UsageCollector({
     required AppDatabase db,
     int flushIntervalMs = 500,
-  })  : _db = db,
-        _flushIntervalMs = flushIntervalMs;
+    int maxRetries = 5,
+    int retryBaseIntervalMs = 100,
+  }) : _db = db,
+       _flushIntervalMs = flushIntervalMs,
+       _maxRetries = maxRetries,
+       _retryBaseIntervalMs = retryBaseIntervalMs;
 
   void start() {
     _flushTimer = Timer.periodic(
@@ -56,15 +68,23 @@ class UsageCollector {
       _totalWrites++;
     } catch (e) {
       if (_isDatabaseLockedError(e)) {
-        final pending = PendingUsageLog(companion);
+        final pending = _createPendingLog(companion);
         pending.retryCount = 0;
         _pendingQueue.add(pending);
       } else {
-        final pending = PendingUsageLog(companion);
+        final pending = _createPendingLog(companion);
         _pendingQueue.add(pending);
         _failedWrites++;
       }
     }
+  }
+
+  PendingUsageLog _createPendingLog(UsageLogsCompanion companion) {
+    return PendingUsageLog(
+      companion,
+      maxRetries: _maxRetries,
+      retryBaseIntervalMs: _retryBaseIntervalMs,
+    );
   }
 
   Future<void> _flushPendingLogs() async {

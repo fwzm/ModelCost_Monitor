@@ -2,57 +2,65 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../l10n/l10n.dart';
-import '../../providers/providers.dart';
-import '../../data/database/database.dart';
 import '../../core/models/models.dart';
 import '../../core/proxy/proxy_isolate.dart';
-import '../theme/app_theme.dart';
-import 'accounts_page.dart';
-import 'help_page.dart';
-import 'pricing_page.dart';
+import '../../data/database/database.dart';
+import '../../l10n/l10n.dart';
+import '../../providers/providers.dart';
 
 class DashboardPage extends ConsumerStatefulWidget {
-  const DashboardPage({super.key});
+  final ValueChanged<int>? onNavigate;
+
+  const DashboardPage({super.key, this.onNavigate});
 
   @override
   ConsumerState<DashboardPage> createState() => _DashboardPageState();
 }
 
 class _DashboardPageState extends ConsumerState<DashboardPage> {
-  final _proxyManager = ProxyIsolateManager();
+  late final ProxyIsolateManager _proxyManager;
   ProxyState _proxyState = ProxyState.stopped;
   String _proxyUrl = 'http://127.0.0.1:8787';
+  String? _lastCrashError;
 
   @override
   void initState() {
     super.initState();
+    _proxyManager = ref.read(proxyManagerProvider);
+    _proxyState = _proxyManager.state;
+    if (_proxyManager.actualUrl.isNotEmpty) {
+      _proxyUrl = _proxyManager.actualUrl;
+    }
     _proxyManager.onEvent = _handleProxyEvent;
     _proxyManager.onError = (error) {
-      if (mounted) {
-        final l10n = L10nLocalizations.of(context);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${l10n.errorStartingProxy}: $error')),
-        );
-      }
+      if (!mounted) return;
+      setState(() {
+        _proxyState = ProxyState.crashed;
+        _lastCrashError = error.toString();
+      });
     };
     _loadProxySettings();
   }
 
   @override
   void dispose() {
-    _proxyManager.dispose();
+    _proxyManager.onEvent = null;
+    _proxyManager.onError = null;
     super.dispose();
   }
 
   Future<void> _loadProxySettings() async {
+    if (_proxyManager.actualUrl.isNotEmpty) {
+      setState(() => _proxyUrl = _proxyManager.actualUrl);
+      return;
+    }
+
     final settings = ref.read(settingsServiceProvider);
     final host = await settings.getProxyHost();
     final port = await settings.getProxyPort();
-    final httpsEnabled = await settings.isHttpsEnabled();
     if (mounted) {
       setState(() {
-        _proxyUrl = '${httpsEnabled ? 'https' : 'http'}://$host:$port';
+        _proxyUrl = 'http://$host:$port';
       });
     }
   }
@@ -68,60 +76,74 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       } else if (event is ProxyError) {
         _proxyState = ProxyState.degraded;
       } else if (event is ProxyPortChanged) {
-        final settings = ref.read(settingsServiceProvider);
-        settings.setSetting('proxy_port', event.newPort.toString());
-        _loadProxySettings();
+        _proxyUrl = 'http://127.0.0.1:${event.newPort}';
+        ref
+            .read(settingsServiceProvider)
+            .setSetting('proxy_port', event.newPort.toString());
       }
     });
   }
 
   Future<void> _startProxy() async {
     final l10n = L10nLocalizations.of(context);
+    setState(() => _proxyState = ProxyState.starting);
+
     try {
       final accountService = ref.read(accountServiceProvider);
       final pricingService = ref.read(pricingServiceProvider);
+      final settings = ref.read(settingsServiceProvider);
 
       final accounts = await accountService.getAllAccounts();
       final prices = await pricingService.getAllPrices();
-      final settings = ref.read(settingsServiceProvider);
-
       final host = await settings.getProxyHost();
       final port = await settings.getProxyPort();
       final corsEnabled = await settings.isCorsEnabled();
-      final httpsEnabled = await settings.isHttpsEnabled();
 
       final accountConfigs = <AccountConfig>[];
       for (final account in accounts) {
-        if (account.enabled && account.proxyEnabled) {
-          final apiKey = await accountService.getApiKey(account.id);
-          if (apiKey != null) {
-            accountConfigs.add(
-              AccountConfig(
-                accountId: account.id,
-                providerType: ProviderType.values.firstWhere(
-                  (e) => e.name == account.providerType,
-                  orElse: () => ProviderType.customOpenAI,
-                ),
-                displayName: account.displayName,
-                baseUrl: account.baseUrl,
-                apiKeyAlias: account.apiKeyAlias,
-                apiKey: apiKey,
-                currency: account.currency,
-                enabled: account.enabled,
-                proxyEnabled: account.proxyEnabled,
-              ),
-            );
-          }
-        }
+        if (!account.enabled || !account.proxyEnabled) continue;
+        final apiKey = await accountService.getApiKey(account.id);
+        if (apiKey == null || apiKey.isEmpty) continue;
+        accountConfigs.add(
+          AccountConfig(
+            accountId: account.id,
+            providerType: account.providerType,
+            displayName: account.displayName,
+            baseUrl: account.baseUrl,
+            apiKeyAlias: account.apiKeyAlias,
+            apiKey: apiKey,
+            currency: account.currency,
+            enabled: account.enabled,
+            proxyEnabled: account.proxyEnabled,
+          ),
+        );
       }
+
+      if (accountConfigs.isEmpty) {
+        setState(() => _proxyState = ProxyState.stopped);
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(L10n.of('proxy_no_accounts'))));
+        }
+        return;
+      }
+
+      final routes = accountConfigs
+          .where((account) => account.accountId != null)
+          .map(
+            (account) => ProxyRouteConfig(
+              pathPrefix: _pathPrefixForAccount(account),
+              accountId: account.accountId!,
+              targetBaseUrl: _normalizeBaseUrl(account.baseUrl),
+            ),
+          )
+          .toList();
 
       final priceConfigs = prices
           .map(
             (p) => ModelPriceConfig(
-              providerType: ProviderType.values.firstWhere(
-                (e) => e.name == p.providerType,
-                orElse: () => ProviderType.customOpenAI,
-              ),
+              providerType: p.providerType,
               modelName: p.modelName,
               inputPricePer1M: p.inputPricePer1M,
               outputPricePer1M: p.outputPricePer1M,
@@ -132,112 +154,278 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
           )
           .toList();
 
-      final settingsConfig = ProxySettings(
-        enableCors: corsEnabled,
-        enableHttps: httpsEnabled,
-        enableTokenizerFallback: true,
-        requestTimeoutPolicy: 'streamingCompletion',
-        uiRefreshIntervalMs: 500,
-        maxRetries: 5,
-        retryBaseIntervalMs: 100,
-      );
-
       final success = await _proxyManager.start(
         host: host,
         port: port,
         accounts: accountConfigs,
         prices: priceConfigs,
-        routes: _buildDefaultRoutes(accountConfigs),
-        settings: settingsConfig,
+        routes: routes,
+        settings: ProxySettings(
+          enableCors: corsEnabled,
+          enableHttps: false,
+          enableTokenizerFallback: true,
+          requestTimeoutPolicy: 'streamingCompletion',
+          uiRefreshIntervalMs: 500,
+          maxRetries: 5,
+          retryBaseIntervalMs: 100,
+        ),
       );
 
-      if (mounted) {
-        if (success) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text(l10n.proxyStarted)));
-        } else {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text(l10n.proxyStartFailed)));
-        }
+      if (!mounted) return;
+      if (success) {
+        setState(() => _lastCrashError = null);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(l10n.proxyStarted)));
+      } else {
+        setState(() {
+          _proxyState = ProxyState.crashed;
+          _lastCrashError = l10n.proxyStartFailed;
+        });
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('${l10n.errorStartingProxy}: $e')),
-        );
-      }
+      if (!mounted) return;
+      setState(() {
+        _proxyState = ProxyState.crashed;
+        _lastCrashError = e.toString();
+      });
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('${l10n.errorStartingProxy}: $e')));
     }
   }
 
   Future<void> _stopProxy() async {
+    setState(() => _proxyState = ProxyState.stopping);
     await _proxyManager.stop();
+    if (mounted) {
+      setState(() => _proxyState = ProxyState.stopped);
+    }
   }
 
-  List<ProxyRouteConfig> _buildDefaultRoutes(List<AccountConfig> accounts) {
-    final routes = <ProxyRouteConfig>[];
-    final genericProviderRoutes = <String>{};
+  Future<void> _copyProxyUrl() async {
+    final l10n = L10nLocalizations.of(context);
+    await Clipboard.setData(ClipboardData(text: _proxyUrl));
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(l10n.addressCopied)));
+    }
+  }
 
-    for (final account in accounts) {
-      final accountId = account.accountId;
-      if (accountId == null) continue;
+  void _goToPage(int index) {
+    widget.onNavigate?.call(index);
+  }
 
-      final providerPath = _providerPath(account.providerType);
-      final accountRoute = '/proxy/$providerPath/$accountId';
-      routes.add(
-        ProxyRouteConfig(
-          pathPrefix: accountRoute,
-          accountId: accountId,
-          targetBaseUrl: account.baseUrl,
-        ),
+  Future<void> _handleQuickStartProxy() async {
+    final accounts =
+        ref.read(accountsProvider).valueOrNull ?? const <Account>[];
+    if (accounts.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(L10n.of('quick_need_account_first'))),
       );
+      _goToPage(1);
+      return;
+    }
 
-      final genericRoute = '/proxy/$providerPath';
-      if (genericProviderRoutes.add(genericRoute)) {
-        routes.add(
-          ProxyRouteConfig(
-            pathPrefix: genericRoute,
-            accountId: accountId,
-            targetBaseUrl: account.baseUrl,
+    if (_proxyState == ProxyState.running) {
+      _showUsageGuide();
+      return;
+    }
+
+    await _startProxy();
+  }
+
+  void _showUsageGuide() {
+    showDialog<void>(
+      context: context,
+      builder: (context) {
+        final colorScheme = Theme.of(context).colorScheme;
+        return AlertDialog(
+          title: Row(
+            children: [
+              Icon(Icons.route_outlined, color: colorScheme.primary),
+              const SizedBox(width: 8),
+              Expanded(child: Text(L10n.of('usage_guide_title'))),
+            ],
           ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _GuideStep(number: 1, text: L10n.of('usage_guide_step_1')),
+                _GuideStep(
+                  number: 2,
+                  text: L10n.of(
+                    'usage_guide_step_2',
+                  ).replaceFirst('{url}', _proxyUrl),
+                ),
+                _GuideStep(number: 3, text: L10n.of('usage_guide_step_3')),
+                _GuideStep(number: 4, text: L10n.of('usage_guide_step_4')),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainerHighest.withValues(
+                      alpha: 0.5,
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: SelectableText(
+                    _proxyUrl,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(L10nLocalizations.of(context).cancel),
+            ),
+            OutlinedButton.icon(
+              onPressed: () {
+                Navigator.pop(context);
+                _copyProxyUrl();
+              },
+              icon: const Icon(Icons.copy),
+              label: Text(L10nLocalizations.of(context).copyAddress),
+            ),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.pop(context);
+                _goToPage(3);
+              },
+              icon: const Icon(Icons.receipt_long_outlined),
+              label: Text(L10n.of('open_logs')),
+            ),
+          ],
         );
-      }
-    }
-
-    return routes;
+      },
+    );
   }
 
-  String _providerPath(ProviderType type) {
-    switch (type) {
-      case ProviderType.customOpenAI:
-        return 'custom';
-      case ProviderType.deepseek:
-      case ProviderType.mimo:
-      case ProviderType.gemini:
-      case ProviderType.openrouter:
-        return type.name;
+  void _showCrashDialog() {
+    final l10n = L10nLocalizations.of(context);
+    final colorScheme = Theme.of(context).colorScheme;
+    final errorDetail = _lastCrashError ?? l10n.errorProxyCrashed;
+
+    String solution = '';
+    if (errorDetail.contains('address already in use') ||
+        errorDetail.contains('Address already in use') ||
+        errorDetail.contains('bind')) {
+      solution = L10n.of('crash_solution_port_in_use');
+    } else if (errorDetail.contains('permission') ||
+        errorDetail.contains('Permission')) {
+      solution = L10n.of('crash_solution_permission');
+    } else if (errorDetail.contains('timeout') ||
+        errorDetail.contains('Timeout')) {
+      solution = L10n.of('crash_solution_timeout');
     }
+
+    showDialog<void>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          icon: Icon(Icons.error, color: colorScheme.error, size: 36),
+          title: Text(l10n.proxyStatusCrashed),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  L10n.of('crash_dialog_reason'),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colorScheme.errorContainer.withValues(alpha: 0.5),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: SelectableText(
+                    errorDetail,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontFamily: 'monospace',
+                      color: colorScheme.onErrorContainer,
+                    ),
+                  ),
+                ),
+                if (solution.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    L10n.of('crash_dialog_solution'),
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(solution, style: Theme.of(context).textTheme.bodyMedium),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(l10n.cancel),
+            ),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.pop(context);
+                _startProxy();
+              },
+              icon: const Icon(Icons.refresh),
+              label: Text(l10n.proxyRestart),
+            ),
+          ],
+        );
+      },
+    );
   }
 
-  Color _getStateColor() {
+  String _pathPrefixForAccount(AccountConfig account) {
+    if (account.providerType == ProviderType.customOpenAI) {
+      return '/proxy/custom/${account.accountId}';
+    }
+    return '/proxy/${account.providerType.name}';
+  }
+
+  String _normalizeBaseUrl(String baseUrl) {
+    return baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+  }
+
+  IconData _stateIcon() {
     switch (_proxyState) {
       case ProxyState.running:
-        return AppTheme.success;
+        return Icons.check_circle;
       case ProxyState.starting:
-        return AppTheme.warning;
       case ProxyState.stopping:
-        return Colors.blueGrey;
+        return Icons.sync;
       case ProxyState.degraded:
-        return AppTheme.warning;
+        return Icons.warning_amber;
       case ProxyState.crashed:
-        return AppTheme.error;
+        return Icons.error;
       case ProxyState.stopped:
-        return Colors.grey;
+        return Icons.pause_circle;
     }
   }
 
-  String _getStateText() {
+  String _stateText() {
     final l10n = L10nLocalizations.of(context);
     switch (_proxyState) {
       case ProxyState.running:
@@ -262,13 +450,24 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     final monthCostAsync = ref.watch(monthCostProvider);
     final accountsAsync = ref.watch(accountsProvider);
     final usageLogsAsync = ref.watch(usageLogsProvider);
+    final logs = usageLogsAsync.valueOrNull ?? const <UsageLog>[];
+    final accounts = accountsAsync.valueOrNull ?? const <Account>[];
 
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.appTitle),
         actions: [
-          _buildProxyControl(l10n),
-          const SizedBox(width: AppTheme.spaceM),
+          IconButton(
+            tooltip: L10n.of('refresh'),
+            onPressed: () {
+              ref.invalidate(todayCostProvider);
+              ref.invalidate(monthCostProvider);
+              ref.invalidate(accountsProvider);
+              ref.invalidate(usageLogsProvider);
+            },
+            icon: const Icon(Icons.refresh),
+          ),
+          const SizedBox(width: 8),
         ],
       ),
       body: RefreshIndicator(
@@ -278,381 +477,534 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
           ref.invalidate(accountsProvider);
           ref.invalidate(usageLogsProvider);
         },
-        child: SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(AppTheme.spaceL),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // ── 代理地址卡片 ──
-              _buildProxyUrlCard(l10n),
-              _buildSetupPanel(accountsAsync, usageLogsAsync, l10n),
-
-              // ── 统计卡片 ──
-              _buildStatsGrid(
-                todayCostAsync,
-                monthCostAsync,
-                accountsAsync,
-                usageLogsAsync,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          children: [
+            _ProxyHero(
+              proxyUrl: _proxyUrl,
+              stateText: _stateText(),
+              stateIcon: _stateIcon(),
+              isRunning: _proxyState == ProxyState.running,
+              isStopped: _proxyState == ProxyState.stopped,
+              isCrashed: _proxyState == ProxyState.crashed,
+              isBusy:
+                  _proxyState == ProxyState.starting ||
+                  _proxyState == ProxyState.stopping,
+              onStart: _startProxy,
+              onStop: _stopProxy,
+              onCopy: _copyProxyUrl,
+              onGuide: _showUsageGuide,
+              onCrashTap: _showCrashDialog,
+            ),
+            const SizedBox(height: 16),
+            if (accounts.isEmpty || logs.isEmpty) ...[
+              _QuickStartCard(
+                hasAccount: accounts.isNotEmpty,
+                hasUsage: logs.isNotEmpty,
+                proxyRunning: _proxyState == ProxyState.running,
+                onAccountTap: () => _goToPage(1),
+                onPricingTap: () => _goToPage(2),
+                onProxyTap: _handleQuickStartProxy,
+                onUsageTap: logs.isNotEmpty
+                    ? () => _goToPage(3)
+                    : _showUsageGuide,
+                onGuideTap: _showUsageGuide,
               ),
-              const SizedBox(height: AppTheme.spaceXL),
-
-              // ── 最近活动 ──
-              Text(
-                l10n.recentActivity,
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: AppTheme.spaceM),
-              usageLogsAsync.when(
-                data: (logs) => _buildRecentList(logs, l10n),
-                loading: () => const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(32),
-                    child: CircularProgressIndicator(),
-                  ),
-                ),
-                error: (e, _) => Center(child: Text('Error: $e')),
-              ),
+              const SizedBox(height: 16),
             ],
-          ),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                final columns = width >= 1120
+                    ? 4
+                    : width >= 720
+                    ? 3
+                    : 2;
+                return GridView.count(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  crossAxisCount: columns,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  childAspectRatio: width < 380 ? 1.05 : 1.5,
+                  children: [
+                    todayCostAsync.when(
+                      data: (cost) => _MetricCard(
+                        label: l10n.todayCost,
+                        value: _formatCurrency(cost),
+                        icon: Icons.payments_outlined,
+                        color: const Color(0xFF16A34A),
+                      ),
+                      loading: () => _MetricCard.loading(label: l10n.todayCost),
+                      error: (e, _) =>
+                          _MetricCard.error(label: l10n.todayCost, error: e),
+                    ),
+                    monthCostAsync.when(
+                      data: (cost) => _MetricCard(
+                        label: l10n.monthCost,
+                        value: _formatCurrency(cost),
+                        icon: Icons.calendar_month_outlined,
+                        color: const Color(0xFF2563EB),
+                      ),
+                      loading: () => _MetricCard.loading(label: l10n.monthCost),
+                      error: (e, _) =>
+                          _MetricCard.error(label: l10n.monthCost, error: e),
+                    ),
+                    _MetricCard(
+                      label: l10n.totalRequests,
+                      value: _formatCompact(logs.length),
+                      icon: Icons.route_outlined,
+                      color: const Color(0xFFF97316),
+                    ),
+                    _MetricCard(
+                      label: l10n.totalTokens,
+                      value: _formatTokens(logs),
+                      icon: Icons.data_usage,
+                      color: const Color(0xFF0F766E),
+                    ),
+                    _MetricCard(
+                      label: l10n.totalAccounts,
+                      value: _formatCompact(accounts.length),
+                      icon: Icons.cloud_queue_outlined,
+                      color: const Color(0xFF7C3AED),
+                    ),
+                    _MetricCard(
+                      label: l10n.estimatedRecords,
+                      value: _formatEstimatedRatio(logs),
+                      icon: Icons.calculate_outlined,
+                      color: const Color(0xFFDC2626),
+                    ),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 20),
+            _RecentActivityCard(logs: logs),
+          ],
         ),
       ),
     );
   }
 
-  // ── 代理控制区 ──────────────────────────────────────────
-  Widget _buildProxyControl(L10nLocalizations l10n) {
-    final stateColor = _getStateColor();
+  String _formatCurrency(double value) =>
+      '\$${value.toStringAsFixed(value >= 10 ? 2 : 4)}';
+
+  String _formatEstimatedRatio(List<UsageLog> logs) {
+    if (logs.isEmpty) return '0%';
+    final estimated = logs.where((log) => log.estimated).length;
+    return '${(estimated * 100 / logs.length).toStringAsFixed(0)}%';
+  }
+
+  String _formatTokens(List<UsageLog> logs) {
+    final total = logs.fold<int>(0, (sum, log) => sum + (log.totalTokens ?? 0));
+    return _formatCompact(total);
+  }
+
+  String _formatCompact(num value) {
+    if (value >= 1000000) return '${(value / 1000000).toStringAsFixed(1)}M';
+    if (value >= 1000) return '${(value / 1000).toStringAsFixed(1)}K';
+    return value.toString();
+  }
+}
+
+class _ProxyHero extends StatelessWidget {
+  final String proxyUrl;
+  final String stateText;
+  final IconData stateIcon;
+  final bool isRunning;
+  final bool isStopped;
+  final bool isCrashed;
+  final bool isBusy;
+  final VoidCallback onStart;
+  final VoidCallback onStop;
+  final VoidCallback onCopy;
+  final VoidCallback onGuide;
+  final VoidCallback onCrashTap;
+
+  const _ProxyHero({
+    required this.proxyUrl,
+    required this.stateText,
+    required this.stateIcon,
+    required this.isRunning,
+    required this.isStopped,
+    required this.isCrashed,
+    required this.isBusy,
+    required this.onStart,
+    required this.onStop,
+    required this.onCopy,
+    required this.onGuide,
+    required this.onCrashTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10nLocalizations.of(context);
+    final colorScheme = Theme.of(context).colorScheme;
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: stateColor.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: stateColor.withValues(alpha: 0.3)),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            colorScheme.primary,
+            colorScheme.tertiary.withValues(alpha: 0.92),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: [
+          BoxShadow(
+            color: colorScheme.primary.withValues(alpha: 0.22),
+            blurRadius: 28,
+            offset: const Offset(0, 14),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final stacked = constraints.maxWidth < 720;
+            final foreground = colorScheme.onPrimary;
+            final subtleForeground = foreground.withValues(alpha: 0.76);
+            final content = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.bolt, color: foreground, size: 20),
+                    const SizedBox(width: 8),
+                    Text(
+                      l10n.currentProxyUrl,
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: subtleForeground,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SelectableText(
+                      proxyUrl,
+                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        color: foreground,
+                        fontFamily: 'monospace',
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Tooltip(
+                      message: l10n.copyAddress,
+                      child: IconButton.filled(
+                        style: IconButton.styleFrom(
+                          backgroundColor: foreground.withValues(alpha: 0.16),
+                          foregroundColor: foreground,
+                        ),
+                        onPressed: onCopy,
+                        icon: const Icon(Icons.copy, size: 18),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  L10n.of('proxy_url_hint'),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodySmall?.copyWith(color: subtleForeground),
+                ),
+              ],
+            );
+            final statusAndActions = Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              alignment: stacked ? WrapAlignment.start : WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (!isStopped)
+                  GestureDetector(
+                    onTap: isCrashed ? onCrashTap : null,
+                    child: _StatusPill(
+                      icon: stateIcon,
+                      text: stateText,
+                      color: foreground,
+                      isCrashed: isCrashed,
+                    ),
+                  ),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: foreground,
+                    foregroundColor: colorScheme.primary,
+                  ),
+                  onPressed: isBusy ? null : (isRunning ? onStop : onStart),
+                  icon: Icon(isRunning ? Icons.stop : Icons.play_arrow),
+                  label: Text(isRunning ? l10n.proxyStop : l10n.proxyStart),
+                ),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: foreground,
+                    side: BorderSide(color: foreground.withValues(alpha: 0.45)),
+                  ),
+                  onPressed: onGuide,
+                  icon: const Icon(Icons.help_outline),
+                  label: Text(L10n.of('usage_guide_button')),
+                ),
+              ],
+            );
+
+            return Flex(
+              direction: stacked ? Axis.vertical : Axis.horizontal,
+              crossAxisAlignment: stacked
+                  ? CrossAxisAlignment.start
+                  : CrossAxisAlignment.center,
+              children: [
+                if (stacked) content else Expanded(child: content),
+                SizedBox(width: stacked ? 0 : 16, height: stacked ? 16 : 0),
+                statusAndActions,
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusPill extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  final Color color;
+  final bool isCrashed;
+
+  const _StatusPill({
+    required this.icon,
+    required this.text,
+    required this.color,
+    this.isCrashed = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: isCrashed
+            ? color.withValues(alpha: 0.22)
+            : color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: isCrashed
+              ? color.withValues(alpha: 0.55)
+              : color.withValues(alpha: 0.38),
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              color: stateColor,
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: stateColor.withValues(alpha: 0.5),
-                  blurRadius: 4,
-                ),
-              ],
-            ),
-          ),
+          Icon(icon, color: color, size: 18),
           const SizedBox(width: 6),
           Text(
-            _getStateText(),
-            style: TextStyle(
-              color: stateColor,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
+            text,
+            style: TextStyle(color: color, fontWeight: FontWeight.w700),
           ),
-          const SizedBox(width: 8),
-          if (_proxyState == ProxyState.running)
-            _proxyButton(l10n.proxyStop, Icons.stop_rounded, _stopProxy)
-          else if (_proxyState == ProxyState.stopped ||
-              _proxyState == ProxyState.crashed)
-            _proxyButton(
-              l10n.proxyStart,
-              Icons.play_arrow_rounded,
-              _startProxy,
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _proxyButton(String label, IconData icon, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.primary,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 14, color: Colors.white),
+          if (isCrashed) ...[
             const SizedBox(width: 4),
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
+            Icon(Icons.info_outline, color: color, size: 14),
           ],
-        ),
-      ),
-    );
-  }
-
-  // ── 代理地址卡片 ────────────────────────────────────────
-  Widget _buildProxyUrlCard(L10nLocalizations l10n) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(AppTheme.spaceL),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            Theme.of(context).colorScheme.primary,
-            Theme.of(context).colorScheme.primary.withValues(alpha: 0.8),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(AppTheme.radiusL),
-        boxShadow: AppTheme.shadowM(Theme.of(context).colorScheme.primary),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.swap_horiz_rounded,
-                color: Colors.white70,
-                size: 18,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                l10n.currentProxyUrl,
-                style: const TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-              const Spacer(),
-              _copyButton(l10n),
-            ],
-          ),
-          const SizedBox(height: 8),
-          SelectableText(
-            _proxyUrl,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.bold,
-              fontFamily: 'monospace',
-            ),
-          ),
         ],
       ),
     );
   }
+}
 
-  Widget _copyButton(L10nLocalizations l10n) {
-    return Material(
-      color: Colors.white.withValues(alpha: 0.2),
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: () {
-          Clipboard.setData(ClipboardData(text: _proxyUrl));
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(L10nLocalizations.of(context).addressCopied),
-            ),
-          );
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.copy_rounded, color: Colors.white, size: 14),
-              const SizedBox(width: 4),
-              Text(
-                l10n.copy,
-                style: TextStyle(color: Colors.white, fontSize: 12),
-              ),
-            ],
-          ),
-        ),
-      ),
+class _MetricCard extends StatelessWidget {
+  final String label;
+  final String value;
+  final IconData icon;
+  final Color color;
+  final bool loading;
+  final Object? error;
+
+  const _MetricCard({
+    required this.label,
+    required this.value,
+    required this.icon,
+    required this.color,
+    this.loading = false,
+    this.error,
+  });
+
+  factory _MetricCard.loading({required String label}) {
+    return _MetricCard(
+      label: label,
+      value: '',
+      icon: Icons.hourglass_empty,
+      color: const Color(0xFF64748B),
+      loading: true,
     );
   }
 
-  // ── 统计网格 ────────────────────────────────────────────
-  Widget _buildStatsGrid(
-    AsyncValue<double> todayCost,
-    AsyncValue<double> monthCost,
-    AsyncValue<List<Account>> accounts,
-    AsyncValue<List<UsageLog>> logs,
-  ) {
-    final items = [
-      _StatItem(
-        L10nLocalizations.of(context).todayCost,
-        todayCost.when(
-          data: (v) => '\$${v.toStringAsFixed(4)}',
-          loading: () => '...',
-          error: (_, _) => '-',
-        ),
-        Icons.attach_money_rounded,
-        0,
-      ),
-      _StatItem(
-        L10nLocalizations.of(context).monthCost,
-        monthCost.when(
-          data: (v) => '\$${v.toStringAsFixed(4)}',
-          loading: () => '...',
-          error: (_, _) => '-',
-        ),
-        Icons.calendar_month_rounded,
-        1,
-      ),
-      _StatItem(
-        L10nLocalizations.of(context).totalAccounts,
-        accounts.when(
-          data: (v) => '${v.length}',
-          loading: () => '...',
-          error: (_, _) => '-',
-        ),
-        Icons.cloud_rounded,
-        2,
-      ),
-      _StatItem(
-        L10nLocalizations.of(context).totalRequests,
-        logs.when(
-          data: (v) => '${v.length}',
-          loading: () => '...',
-          error: (_, _) => '-',
-        ),
-        Icons.list_alt_rounded,
-        3,
-      ),
-      _StatItem(
-        L10nLocalizations.of(context).estimatedRecords,
-        '${logs.value?.where((l) => l.estimated).length ?? 0}',
-        Icons.calculate_rounded,
-        4,
-      ),
-      _StatItem(
-        L10nLocalizations.of(context).totalTokens,
-        _formatTokens(logs.value),
-        Icons.data_usage_rounded,
-        5,
-      ),
-    ];
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final columns = width >= 1180
-            ? 6
-            : width >= 760
-            ? 3
-            : 2;
-        return GridView.count(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          crossAxisCount: columns,
-          crossAxisSpacing: AppTheme.spaceM,
-          mainAxisSpacing: AppTheme.spaceM,
-          childAspectRatio: columns >= 6 ? 1.25 : 1.45,
-          children: items
-              .asMap()
-              .entries
-              .map((e) => _buildGradientStatCard(e.value))
-              .toList(),
-        );
-      },
+  factory _MetricCard.error({required String label, required Object error}) {
+    return _MetricCard(
+      label: label,
+      value: L10n.of('load_failed'),
+      icon: Icons.error_outline,
+      color: const Color(0xFFDC2626),
+      error: error,
     );
   }
 
-  Widget _buildSetupPanel(
-    AsyncValue<List<Account>> accounts,
-    AsyncValue<List<UsageLog>> logs,
-    L10nLocalizations l10n,
-  ) {
-    final hasAccounts = accounts.valueOrNull?.isNotEmpty ?? false;
-    final hasLogs = logs.valueOrNull?.isNotEmpty ?? false;
-    if (hasAccounts && hasLogs) {
-      return const SizedBox(height: AppTheme.spaceXL);
-    }
-
+  @override
+  Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(
-        top: AppTheme.spaceM,
-        bottom: AppTheme.spaceXL,
-      ),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(AppTheme.spaceL),
-        decoration: BoxDecoration(
-          color: colorScheme.secondaryContainer.withValues(alpha: 0.5),
-          borderRadius: BorderRadius.circular(AppTheme.radiusM),
-          border: Border.all(
-            color: colorScheme.outlineVariant.withValues(alpha: 0.6),
-          ),
-        ),
-        child: Wrap(
-          spacing: AppTheme.spaceM,
-          runSpacing: AppTheme.spaceM,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          alignment: WrapAlignment.spaceBetween,
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.rocket_launch_rounded, color: colorScheme.primary),
-                  const SizedBox(width: AppTheme.spaceM),
-                  Flexible(
-                    child: Text(
-                      hasAccounts
-                          ? l10n.helpStep3StartProxy
-                          : l10n.helpStep1AddAccount,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(icon, color: color, size: 19),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ],
+                ),
+              ],
+            ),
+            if (loading)
+              const SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else
+              Tooltip(
+                message: error?.toString() ?? value,
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickStartCard extends StatelessWidget {
+  final bool hasAccount;
+  final bool hasUsage;
+  final bool proxyRunning;
+  final VoidCallback onAccountTap;
+  final VoidCallback onPricingTap;
+  final VoidCallback onProxyTap;
+  final VoidCallback onUsageTap;
+  final VoidCallback onGuideTap;
+
+  const _QuickStartCard({
+    required this.hasAccount,
+    required this.hasUsage,
+    required this.proxyRunning,
+    required this.onAccountTap,
+    required this.onPricingTap,
+    required this.onProxyTap,
+    required this.onUsageTap,
+    required this.onGuideTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.flag_outlined, color: colorScheme.primary),
+                const SizedBox(width: 8),
+                Text(
+                  L10n.of('quick_start_title'),
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed: onGuideTap,
+                  icon: const Icon(Icons.help_outline, size: 18),
+                  label: Text(L10n.of('usage_guide_button')),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              L10n.of('quick_start_subtitle'),
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: colorScheme.onSurfaceVariant,
               ),
             ),
+            const SizedBox(height: 12),
             Wrap(
-              spacing: AppTheme.spaceS,
-              runSpacing: AppTheme.spaceS,
+              spacing: 10,
+              runSpacing: 10,
               children: [
-                FilledButton.tonalIcon(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const AccountsPage()),
-                  ),
-                  icon: const Icon(Icons.cloud_rounded),
-                  label: Text(l10n.addAccount),
+                _StepChip(
+                  done: hasAccount,
+                  text: L10n.of('quick_step_account'),
+                  icon: Icons.cloud_queue_outlined,
+                  onTap: onAccountTap,
                 ),
-                OutlinedButton.icon(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const PricingPage()),
-                  ),
-                  icon: const Icon(Icons.price_change_rounded),
-                  label: Text(l10n.navPricing),
+                _StepChip(
+                  done: false,
+                  text: L10n.of('quick_step_pricing'),
+                  icon: Icons.sell_outlined,
+                  onTap: onPricingTap,
                 ),
-                OutlinedButton.icon(
-                  onPressed: _proxyState == ProxyState.running
-                      ? null
-                      : _startProxy,
-                  icon: const Icon(Icons.play_arrow_rounded),
-                  label: Text(l10n.proxyStart),
+                _StepChip(
+                  done: proxyRunning,
+                  text: L10n.of('quick_step_proxy'),
+                  icon: Icons.play_arrow,
+                  onTap: onProxyTap,
                 ),
-                IconButton.filledTonal(
-                  tooltip: l10n.navHelp,
-                  onPressed: () => Navigator.of(
-                    context,
-                  ).push(MaterialPageRoute(builder: (_) => const HelpPage())),
-                  icon: const Icon(Icons.help_outline_rounded),
+                _StepChip(
+                  done: hasUsage,
+                  text: hasUsage
+                      ? L10n.of('quick_step_logs')
+                      : L10n.of('quick_step_usage'),
+                  icon: Icons.receipt_long_outlined,
+                  onTap: onUsageTap,
                 ),
               ],
             ),
@@ -661,165 +1013,167 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
       ),
     );
   }
+}
 
-  Widget _buildGradientStatCard(_StatItem item) {
-    final gradient =
-        AppTheme.statGradients[item.colorIndex % AppTheme.statGradients.length];
-    return Container(
-      padding: const EdgeInsets.all(AppTheme.spaceL),
-      decoration: BoxDecoration(
-        gradient: gradient,
-        borderRadius: BorderRadius.circular(AppTheme.radiusM),
-        boxShadow: AppTheme.shadowS(),
-      ),
-      child: Column(
+class _StepChip extends StatelessWidget {
+  final bool done;
+  final String text;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  const _StepChip({
+    required this.done,
+    required this.text,
+    required this.icon,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = done
+        ? const Color(0xFF16A34A)
+        : Theme.of(context).colorScheme.primary;
+    return ActionChip(
+      avatar: Icon(done ? Icons.check_circle : icon, size: 18, color: color),
+      label: Text(text),
+      onPressed: onTap,
+      side: BorderSide(color: color.withValues(alpha: 0.35)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+      labelStyle: TextStyle(color: color, fontWeight: FontWeight.w700),
+      backgroundColor: color.withValues(alpha: 0.08),
+    );
+  }
+}
+
+class _GuideStep extends StatelessWidget {
+  final int number;
+  final String text;
+
+  const _GuideStep({required this.number, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(
-            children: [
-              Icon(
-                item.icon,
-                color: Colors.white.withValues(alpha: 0.9),
-                size: 20,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  item.label,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.85),
-                    fontSize: 13,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-          Text(
-            item.value,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 22,
-              fontWeight: FontWeight.bold,
+          Container(
+            width: 24,
+            height: 24,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: colorScheme.primaryContainer,
+              borderRadius: BorderRadius.circular(8),
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            child: Text(
+              '$number',
+              style: TextStyle(
+                color: colorScheme.onPrimaryContainer,
+                fontWeight: FontWeight.w800,
+                fontSize: 12,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(text, style: Theme.of(context).textTheme.bodyMedium),
           ),
         ],
       ),
     );
   }
+}
 
-  // ── 最近活动列表 ────────────────────────────────────────
-  Widget _buildRecentList(List<UsageLog> logs, L10nLocalizations l10n) {
-    if (logs.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.all(32),
-        child: Center(
-          child: Column(
-            children: [
-              Icon(Icons.inbox_rounded, size: 48, color: Colors.grey[400]),
-              const SizedBox(height: 12),
-              Text(l10n.noLogs, style: TextStyle(color: Colors.grey[500])),
-            ],
-          ),
-        ),
-      );
-    }
-    return Column(
-      children: logs
-          .take(10)
-          .map((log) => _buildRecentItem(log, l10n))
-          .toList(),
-    );
-  }
+class _RecentActivityCard extends StatelessWidget {
+  final List<UsageLog> logs;
 
-  Widget _buildRecentItem(UsageLog log, L10nLocalizations l10n) {
-    final isEstimated = log.estimated;
-    final statusColor = isEstimated ? AppTheme.warning : AppTheme.success;
-    final statusIcon = isEstimated
-        ? Icons.calculate_rounded
-        : Icons.check_circle_rounded;
+  const _RecentActivityCard({required this.logs});
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: AppTheme.spaceS),
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppTheme.spaceL,
-        vertical: AppTheme.spaceM,
-      ),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(AppTheme.radiusM),
-        border: Border.all(
-          color: Theme.of(
-            context,
-          ).colorScheme.outlineVariant.withValues(alpha: 0.5),
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: statusColor.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(AppTheme.radiusS),
-            ),
-            child: Icon(statusIcon, color: statusColor, size: 20),
-          ),
-          const SizedBox(width: AppTheme.spaceM),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10nLocalizations.of(context);
+    final colorScheme = Theme.of(context).colorScheme;
+    final recentLogs = logs.take(8).toList();
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                Text(
-                  log.modelName,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                Expanded(
+                  child: Text(
+                    l10n.recentActivity,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
                 ),
                 Text(
-                  '${l10n.providerName(log.providerType)}  ${_formatDateTime(log.requestTime)}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  '${logs.length} ${L10n.of('records')}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
                   ),
                 ),
               ],
             ),
-          ),
-          Text(
-            log.cost != null ? '\$${log.cost!.toStringAsFixed(4)}' : '-',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: Theme.of(context).colorScheme.primary,
-            ),
-          ),
-        ],
+            const SizedBox(height: 8),
+            if (recentLogs.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 24),
+                child: Center(
+                  child: Text(
+                    l10n.noLogs,
+                    style: TextStyle(color: colorScheme.onSurfaceVariant),
+                  ),
+                ),
+              )
+            else
+              for (final log in recentLogs)
+                ListTile(
+                  leading: Icon(
+                    log.estimated
+                        ? Icons.calculate_outlined
+                        : Icons.verified_outlined,
+                    color: log.estimated
+                        ? const Color(0xFFF97316)
+                        : const Color(0xFF16A34A),
+                  ),
+                  title: Text(
+                    log.modelName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: Text(
+                    '${l10n.providerName(log.providerType.name)}  ${_formatDateTime(log.requestTime)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: Text(
+                    log.cost != null
+                        ? '\$${log.cost!.toStringAsFixed(4)}'
+                        : L10n.of('missing_price'),
+                    style: TextStyle(
+                      color: log.cost == null
+                          ? colorScheme.onSurfaceVariant
+                          : colorScheme.onSurface,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+          ],
+        ),
       ),
     );
-  }
-
-  String _formatTokens(List<UsageLog>? logs) {
-    if (logs == null) return '0';
-    final total = logs.fold(0, (sum, log) => sum + (log.totalTokens ?? 0));
-    if (total > 1000000) {
-      return '${(total / 1000000).toStringAsFixed(2)}M';
-    } else if (total > 1000) {
-      return '${(total / 1000).toStringAsFixed(2)}K';
-    }
-    return '$total';
   }
 
   String _formatDateTime(DateTime dateTime) {
     return '${dateTime.month.toString().padLeft(2, '0')}-${dateTime.day.toString().padLeft(2, '0')} '
         '${dateTime.hour.toString().padLeft(2, '0')}:${dateTime.minute.toString().padLeft(2, '0')}';
   }
-}
-
-class _StatItem {
-  final String label;
-  final String value;
-  final IconData icon;
-  final int colorIndex;
-  const _StatItem(this.label, this.value, this.icon, this.colorIndex);
 }

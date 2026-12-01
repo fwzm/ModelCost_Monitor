@@ -12,7 +12,7 @@ class CustomOpenAIAdapter implements ProviderAdapter {
   final Map<String, String>? _jsonPathMappings;
 
   CustomOpenAIAdapter({Map<String, String>? jsonPathMappings})
-      : _jsonPathMappings = jsonPathMappings;
+    : _jsonPathMappings = jsonPathMappings;
 
   @override
   Future<BalanceResult?> fetchBalance({
@@ -28,11 +28,13 @@ class CustomOpenAIAdapter implements ProviderAdapter {
     required String apiKey,
   }) async {
     try {
-      final dio = Dio(BaseOptions(
-        baseUrl: baseUrl,
-        connectTimeout: const Duration(seconds: 10),
-        receiveTimeout: const Duration(seconds: 20),
-      ));
+      final dio = Dio(
+        BaseOptions(
+          baseUrl: baseUrl,
+          connectTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(seconds: 20),
+        ),
+      );
 
       final response = await dio.get(
         '/models',
@@ -49,11 +51,13 @@ class CustomOpenAIAdapter implements ProviderAdapter {
         final models = data['data'] as List<dynamic>?;
         if (models != null) {
           return models
-              .map((m) => ModelInfo(
-                    modelId: m['id'] as String,
-                    displayName: m['name'] as String? ?? m['id'] as String,
-                    providerType: 'customOpenAI',
-                  ))
+              .map(
+                (m) => ModelInfo(
+                  modelId: m['id'] as String,
+                  displayName: m['name'] as String? ?? m['id'] as String,
+                  providerType: 'customOpenAI',
+                ),
+              )
               .toList();
         }
       }
@@ -110,7 +114,9 @@ class CustomOpenAIAdapter implements ProviderAdapter {
         totalTokens: totalTokens,
         estimated: !hasUsage,
         estimatorName: hasUsage ? null : 'custom_openai_fallback',
-        requestStatus: hasUsage ? RequestStatus.completed : RequestStatus.estimatedOnly,
+        requestStatus: hasUsage
+            ? RequestStatus.completed
+            : RequestStatus.estimatedOnly,
       );
     } catch (e) {
       return UsageParseResult(

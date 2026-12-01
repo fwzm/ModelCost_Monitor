@@ -77,6 +77,13 @@ void main() {
             ),
           ],
           prices: const [],
+          routes: [
+            ProxyRouteConfig(
+              pathPrefix: '/proxy/deepseek',
+              accountId: 1,
+              targetBaseUrl: 'http://127.0.0.1:${upstream.port}',
+            ),
+          ],
           onUsageLog: usageLogs.add,
         );
 

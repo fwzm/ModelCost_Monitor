@@ -76,16 +76,6 @@ class ProxyIsolateManager {
           )
           .toList();
 
-      final settingsMap = {
-        'enableCors': settings.enableCors,
-        'enableHttps': settings.enableHttps,
-        'enableTokenizerFallback': settings.enableTokenizerFallback,
-        'requestTimeoutPolicy': settings.requestTimeoutPolicy,
-        'uiRefreshIntervalMs': settings.uiRefreshIntervalMs,
-        'maxRetries': settings.maxRetries,
-        'retryBaseIntervalMs': settings.retryBaseIntervalMs,
-      };
-
       _isolate = await Isolate.spawn(
         _proxyIsolateEntry,
         {
@@ -94,7 +84,8 @@ class ProxyIsolateManager {
           'accounts': accountsList,
           'prices': pricesList,
           'routes': routesList,
-          'settings': settingsMap,
+          'enableCors': settings.enableCors,
+          'enableHttps': settings.enableHttps,
           'mainSendPort': _receivePort.sendPort,
         },
         onError: _receivePort.sendPort,
@@ -155,9 +146,8 @@ class ProxyIsolateManager {
         _startTime = DateTime.now();
         final port = message['port'] ?? 8787;
         final host = message['host'] ?? '127.0.0.1';
-        final scheme = message['scheme']?.toString() ?? 'http';
-        _actualUrl = '$scheme://$host:$port';
-        onEvent?.call(ProxyStarted(host: host, port: port, scheme: scheme));
+        _actualUrl = 'http://$host:$port';
+        onEvent?.call(ProxyStarted(host: host, port: port, scheme: 'http'));
         break;
 
       case 'proxy_stopped':
@@ -174,21 +164,9 @@ class ProxyIsolateManager {
 
       case 'proxy_port_changed':
         final newPort = message['new_port'] ?? message['port'];
-        final host = message['host']?.toString() ?? '127.0.0.1';
-        final scheme = message['scheme']?.toString() ?? 'http';
-        _actualUrl = '$scheme://$host:$newPort';
+        _actualUrl = 'http://127.0.0.1:$newPort';
         onEvent?.call(
           ProxyPortChanged(newPort: newPort, reason: 'Port auto-fallback'),
-        );
-        break;
-
-      case 'proxy_crashed':
-        _state = ProxyState.crashed;
-        onEvent?.call(
-          ProxyError(
-            message: message['error']?.toString() ?? 'Proxy crashed',
-            stackTrace: message['stack_trace']?.toString(),
-          ),
         );
         break;
     }
@@ -215,7 +193,6 @@ Future<void> _proxyIsolateEntry(Map<String, dynamic> args) async {
     final accountsJson = args['accounts'] as List<dynamic>? ?? [];
     final pricesJson = args['prices'] as List<dynamic>? ?? [];
     final routesJson = args['routes'] as List<dynamic>? ?? [];
-    final settingsJson = args['settings'] as Map<dynamic, dynamic>? ?? {};
 
     final accounts = accountsJson.map((e) {
       final m = e as Map<String, dynamic>;
@@ -270,8 +247,8 @@ Future<void> _proxyIsolateEntry(Map<String, dynamic> args) async {
       accounts: accounts,
       prices: prices,
       routes: routes,
-      enableCors: settingsJson['enableCors'] as bool? ?? true,
-      enableHttps: settingsJson['enableHttps'] as bool? ?? false,
+      enableCors: args['enableCors'] as bool? ?? true,
+      enableHttps: args['enableHttps'] as bool? ?? false,
     );
 
     final actualPort = await server.start();
@@ -281,7 +258,6 @@ Future<void> _proxyIsolateEntry(Map<String, dynamic> args) async {
         'old_port': port,
         'new_port': actualPort,
         'host': host,
-        'scheme': server.scheme,
       });
     }
 
@@ -289,7 +265,6 @@ Future<void> _proxyIsolateEntry(Map<String, dynamic> args) async {
       'type': 'proxy_started',
       'host': host,
       'port': actualPort,
-      'scheme': server.scheme,
       'state': 'running',
     });
 

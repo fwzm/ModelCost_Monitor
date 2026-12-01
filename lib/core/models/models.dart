@@ -1,4 +1,29 @@
-enum ProviderType { deepseek, mimo, gemini, openrouter, customOpenAI }
+enum ProviderType {
+  deepseek,
+  openai,
+  anthropic,
+  gemini,
+  openrouter,
+  mimo,
+  azureOpenAI,
+  groq,
+  mistral,
+  togetherAI,
+  fireworksAI,
+  perplexity,
+  xai,
+  cohere,
+  cerebras,
+  moonshot,
+  qwen,
+  zhipu,
+  siliconFlow,
+  volcengineArk,
+  tencentHunyuan,
+  minimax,
+  novita,
+  customOpenAI,
+}
 
 enum RequestStatus {
   completed,
@@ -7,10 +32,16 @@ enum RequestStatus {
   clientCancelled,
   providerError,
   parseError,
-  estimatedOnly
+  estimatedOnly,
 }
 
-enum UsageSource { officialApi, proxy, manualImport, localEstimator, countTokensApi }
+enum UsageSource {
+  officialApi,
+  proxy,
+  manualImport,
+  localEstimator,
+  countTokensApi,
+}
 
 enum ProxyRuntimeEventType {
   proxyStarting,
@@ -28,7 +59,7 @@ enum ProxyRuntimeEventType {
   healthCheckFailed,
   sleepResumeDetected,
   networkChangeDetected,
-  corsPreflightHandled
+  corsPreflightHandled,
 }
 
 enum ProxyState { stopped, starting, running, degraded, stopping, crashed }
@@ -248,20 +279,14 @@ class ProxyError extends ProxyStatusEvent {
   final String message;
   final String? stackTrace;
 
-  const ProxyError({
-    required this.message,
-    this.stackTrace,
-  });
+  const ProxyError({required this.message, this.stackTrace});
 }
 
 class ProxyPortChanged extends ProxyStatusEvent {
   final int newPort;
   final String reason;
 
-  const ProxyPortChanged({
-    required this.newPort,
-    required this.reason,
-  });
+  const ProxyPortChanged({required this.newPort, required this.reason});
 }
 
 class HealthCheckResult {
