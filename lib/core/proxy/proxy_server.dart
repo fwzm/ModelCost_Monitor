@@ -300,8 +300,6 @@ class ProxyServer {
           HttpHeaders.connectionHeader,
           'keep-alive',
         );
-        request.response.headers.set('Access-Control-Allow-Origin', '*');
-
         final assembler = SseFrameAssembler();
         final completionBuffer = StringBuffer();
         bool hasUsage = false;
@@ -411,7 +409,9 @@ class ProxyServer {
   }
 
   ProxyRouteConfigInternal? _findRoute(String path) {
-    for (final route in _routes.values) {
+    final routes = _routes.values.toList()
+      ..sort((a, b) => b.pathPrefix.length.compareTo(a.pathPrefix.length));
+    for (final route in routes) {
       if (path.startsWith(route.pathPrefix)) {
         return route;
       }
@@ -461,18 +461,48 @@ class ProxyServer {
     return cost;
   }
 
+  static const List<String> _corsAllowedHeaders = [
+    'Authorization',
+    'Content-Type',
+    'Accept',
+    'Origin',
+    'User-Agent',
+    'X-Requested-With',
+    'X-API-Key',
+    'anthropic-version',
+    'anthropic-dangerous-direct-browser-access',
+    'openai-organization',
+    'openai-project',
+  ];
+
   void _addCorsHeaders(HttpRequest request) {
+    final origin = request.headers.value('origin');
     final response = request.response;
-    response.headers.set('Access-Control-Allow-Origin', '*');
+    if (origin != null && _isLoopbackOrigin(origin)) {
+      response.headers.set('Access-Control-Allow-Origin', origin);
+      response.headers.add('Vary', 'Origin');
+    }
     response.headers.set(
       'Access-Control-Allow-Methods',
       'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     );
     response.headers.set(
       'Access-Control-Allow-Headers',
-      'Authorization, Content-Type, Accept, Origin, User-Agent',
+      _corsAllowedHeaders.join(', '),
+    );
+    response.headers.set(
+      'Access-Control-Expose-Headers',
+      'Content-Type, Cache-Control, Connection, X-Request-ID',
     );
     response.headers.set('Access-Control-Max-Age', '86400');
+  }
+
+  bool _isLoopbackOrigin(String origin) {
+    final uri = Uri.tryParse(origin);
+    if (uri == null || !uri.hasScheme) return false;
+    if (uri.scheme != 'http' && uri.scheme != 'https') return false;
+    final host = uri.host;
+    return host == 'localhost' || host == '127.0.0.1' || host == '::1';
   }
 
   Future<void> _handleHealthCheck(HttpRequest request) async {

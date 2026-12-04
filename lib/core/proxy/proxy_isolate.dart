@@ -84,6 +84,8 @@ class ProxyIsolateManager {
           'accounts': accountsList,
           'prices': pricesList,
           'routes': routesList,
+          'enableCors': settings.enableCors,
+          'enableHttps': settings.enableHttps,
           'mainSendPort': _receivePort.sendPort,
         },
         onError: _receivePort.sendPort,
@@ -245,6 +247,8 @@ Future<void> _proxyIsolateEntry(Map<String, dynamic> args) async {
       accounts: accounts,
       prices: prices,
       routes: routes,
+      enableCors: args['enableCors'] as bool? ?? true,
+      enableHttps: args['enableHttps'] as bool? ?? false,
     );
 
     final actualPort = await server.start();
