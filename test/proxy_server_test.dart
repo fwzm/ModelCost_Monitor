@@ -143,6 +143,7 @@ void main() {
             'http://127.0.0.1:$port/proxy/deepseek/v1/chat/completions',
           ),
         );
+        request.headers.set('Origin', 'http://localhost:3000');
         request.headers.set(
           'Access-Control-Request-Headers',
           'x-custom-header',
@@ -152,16 +153,30 @@ void main() {
         expect(response.statusCode, HttpStatus.noContent);
         expect(
           response.headers.value('Access-Control-Allow-Origin'),
-          equals('*'),
-        );
-        expect(
-          response.headers.value('Access-Control-Allow-Headers'),
-          contains('x-custom-header'),
+          equals('http://localhost:3000'),
         );
         expect(
           response.headers.value('Access-Control-Allow-Headers'),
           contains('Authorization'),
         );
+        expect(
+          response.headers.value('Access-Control-Allow-Headers'),
+          isNot(contains('x-custom-header')),
+        );
+
+        final foreign = await client.openUrl(
+          'OPTIONS',
+          Uri.parse(
+            'http://127.0.0.1:$port/proxy/deepseek/v1/chat/completions',
+          ),
+        );
+        foreign.headers.set('Origin', 'https://evil.example');
+        final foreignResponse = await foreign.close();
+        expect(
+          foreignResponse.headers.value('Access-Control-Allow-Origin'),
+          isNull,
+        );
+        await foreignResponse.drain<void>();
         expect(upstreamHits, equals(0));
         client.close(force: true);
       } finally {
